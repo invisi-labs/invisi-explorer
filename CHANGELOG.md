@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.4.0
+
+- Add PostgreSQL 16 support for Explorer's query index. SQLite remains the default. Upgrading does not migrate existing data to PostgreSQL.
+- In PostgreSQL mode, Explorer uses a session-level lock to enforce a single writer and reads its pagination key from `INVISI_EXPLORER_CURSOR_KEY`. No persistent local volume is required.
+
 ## 1.3.10
 
 - Publish a coordinated release alongside RPC, Provenance and Broadcaster SDK v1.3.6 and internal IP quota exemptions. Retain Explorer's bounded upstream read budget, root synchronization and paginated transaction queries; Explorer has no direct SDK dependency.
