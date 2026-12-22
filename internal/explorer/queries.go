@@ -24,7 +24,7 @@ func (e *Explorer) overview(ctx context.Context, q query) (any, error) {
 	args = append(args, params...)
 	counts := map[string]string{}
 	queries := map[string]string{"transactions": "SELECT COUNT(*) FROM (SELECT o.chain_id,o.protocol_address,o.tx_hash FROM operations o WHERE " + where + " GROUP BY o.chain_id,o.protocol_address,o.tx_hash) public_transactions", "operations": "SELECT COUNT(*) FROM operations o WHERE " + where, "notes": "SELECT COUNT(DISTINCT n.commitment) FROM public_notes n JOIN operations o ON o.id=n.operation_id WHERE " + where + " AND " + e.successSQL(), "creditStates": "SELECT COUNT(DISTINCT n.commitment) FROM public_credit_states n JOIN operations o ON o.id=n.operation_id WHERE " + where + " AND " + e.successSQL()}
-	queries["grants"] = "SELECT COUNT(*) FROM (SELECT n.chain_id,n.protocol_address,n.token_address,n.payer,n.grant_id FROM public_grant_ids n JOIN operations o ON o.id=n.operation_id WHERE " + where + " AND " + e.successSQL() + " AND n.payer<>'' AND n.grant_id<>'0' GROUP BY n.chain_id,n.protocol_address,LOWER(n.token_address),LOWER(n.payer),n.grant_id) grant_slots"
+	queries["grants"] = "SELECT COUNT(*) FROM (SELECT 1 FROM public_grant_ids n JOIN operations o ON o.id=n.operation_id WHERE " + where + " AND " + e.successSQL() + " AND n.payer<>'' AND n.grant_id<>'0' GROUP BY n.chain_id,n.protocol_address,LOWER(n.token_address),LOWER(n.payer),n.grant_id) grant_slots"
 	for key, sql := range queries {
 		var n int64
 		if err = e.db.QueryRowContext(ctx, e.sql(sql), args...).Scan(&n); err != nil {
@@ -35,7 +35,11 @@ func (e *Explorer) overview(ctx context.Context, q query) (any, error) {
 	out := map[string]any{"transactions": counts["transactions"], "operations": counts["operations"], "notes": counts["notes"], "creditStates": counts["creditStates"], "grants": counts["grants"], "recognizedNotes": nil, "recognizedNotesBasis": "unavailable_remote_recognition", "updatedAt": s.AcquiredAt, "snapshot": s}
 	var recognized, known int64
 	var recognitionArgs []any
-	countSQL := "SELECT COUNT(DISTINCT CASE WHEN json_extract(r.payload,'$[0].status')='recognized' THEN n.commitment END),COUNT(DISTINCT CASE WHEN (r.updated_at>=? OR (r.source_generation<>'' AND json_extract(r.payload,'$[0].status')='recognized')) AND json_extract(r.payload,'$[0].status') NOT IN ('provider_unavailable','unavailable') THEN n.commitment END) FROM public_notes n JOIN operations o ON o.id=n.operation_id LEFT JOIN current_recognition r ON r.operation_id=o.id WHERE " + where + " AND " + e.successSQL()
+	status := "json_extract(r.payload,'$[0].status')"
+	if e.options.Dialect == "postgres" {
+		status = "(r.payload::jsonb->0->>'status')"
+	}
+	countSQL := "SELECT COUNT(DISTINCT CASE WHEN " + status + "='recognized' THEN n.commitment END),COUNT(DISTINCT CASE WHEN (r.updated_at>=? OR (r.source_generation<>'' AND " + status + "='recognized')) AND " + status + " NOT IN ('provider_unavailable','unavailable') THEN n.commitment END) FROM public_notes n JOIN operations o ON o.id=n.operation_id LEFT JOIN current_recognition r ON r.operation_id=o.id WHERE " + where + " AND " + e.successSQL()
 	// The freshness placeholder occurs before the snapshot/filter placeholders.
 	recognitionArgs = append([]any{time.Now().Unix() - 60}, args...)
 	if e.db.QueryRowContext(ctx, e.sql(countSQL), recognitionArgs...).Scan(&recognized, &known) == nil && known > 0 && strconv.FormatInt(known, 10) == counts["notes"] {
@@ -159,9 +163,9 @@ func (e *Explorer) addressCondition(address string) (string, []any) {
 	flows := "EXISTS (SELECT 1 FROM json_each(o.payload,'$.fundingEvidence.transfers') x WHERE LOWER(json_extract(x.value,'$.from'))=? OR LOWER(json_extract(x.value,'$.to'))=? OR LOWER(json_extract(x.value,'$.tokenAddress'))=?)"
 	if e.options.Dialect == "postgres" {
 		sender = "(o.payload::jsonb->'fundingEvidence'->>'transactionSender')"
-		flows = "EXISTS (SELECT 1 FROM jsonb_array_elements(o.payload::jsonb->'fundingEvidence'->'transfers') x WHERE LOWER(x->>'from')=? OR LOWER(x->>'to')=? OR LOWER(x->>'tokenAddress')=?)"
+		flows = "EXISTS (SELECT 1 FROM jsonb_array_elements(NULLIF(o.payload::jsonb->'fundingEvidence'->'transfers','null'::jsonb)) x WHERE LOWER(x->>'from')=? OR LOWER(x->>'to')=? OR LOWER(x->>'tokenAddress')=?)"
 		player = "(o.payload::jsonb->'routerFunding'->>'playerAddress')"
-		funding = "EXISTS (SELECT 1 FROM jsonb_array_elements(o.payload::jsonb->'funding') f WHERE LOWER(f->>'payer')=?)"
+		funding = "EXISTS (SELECT 1 FROM jsonb_array_elements(NULLIF(o.payload::jsonb->'funding','null'::jsonb)) f WHERE LOWER(f->>'payer')=?)"
 	}
 	return "(LOWER(o.protocol_address)=? OR LOWER(" + token + ")=? OR LOWER(" + fee + ")=? OR " + funding + " OR LOWER(" + player + ")=? OR LOWER(" + sender + ")=? OR " + flows + ")", []any{address, address, address, address, address, address, address, address, address}
 }

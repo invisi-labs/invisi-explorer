@@ -67,7 +67,7 @@ Set the `database` field in `config.json` for Explorer's own query index.
 | Backend | Value of `database` |
 | --- | --- |
 | SQLite (default from `init`) | `{"driver":"sqlite","path":"explorer.sqlite"}` |
-| PostgreSQL (configuration only) | `{"driver":"postgres"}` |
+| PostgreSQL 16 | `{"driver":"postgres"}` |
 
 Use `settings set --database PATH` to change the SQLite path. Relative paths
 resolve against `--dir`.
@@ -76,10 +76,12 @@ For PostgreSQL, set `DATABASE_URL` to a dedicated database URL such as
 `postgres://user@localhost:5432/explorer`. An explicit `database.url` takes
 precedence and is stored in the file. Set `INVISI_EXPLORER_CURSOR_KEY` to
 32 random bytes encoded as 64 hex characters and reuse it across restarts.
+Explorer holds a session-level lock on one connection and exits if it loses
+that session. Use a direct connection or session pooling.
 
 ## Historical catch-up
 
-The worker prefetches up to four complete 128-block windows below the selected RPC's native finalized/indexed head. Each window is bounded to eight pages and 8 MiB of serialized data. Fetch workers never publish: fresh saved/terminal boundaries are checked, then complete windows commit in order through an atomic SQLite projection and checkpoint transaction. A failure cannot expose a later window across a gap.
+The worker prefetches up to four complete 128-block windows below the selected RPC's native finalized/indexed head. Each window is bounded to eight pages and 8 MiB of serialized data. Fetch workers never publish: fresh saved/terminal boundaries are checked, then complete windows commit in order through an atomic projection and checkpoint transaction. A failure cannot expose a later window across a gap.
 
 Bootstrap, near-head scans and persisted dense-page continuations retain the sequential path. Prefetch has a 30-second budget; exceeding it falls back to durable sequential scanning while parent cancellation still stops the worker. Unsupported native finalized status also uses the existing sequential path. The configured poll interval applies after catch-up or errors; active historical work continues without the normal poll delay.
 

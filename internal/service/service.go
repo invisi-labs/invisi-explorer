@@ -31,13 +31,20 @@ func Run(ctx context.Context, c config.Config) error {
 		return e
 	}
 	if c.Database.Driver == config.DriverPostgres {
-		if _, err := c.Database.PostgresURL(); err != nil {
+		url, err := c.Database.PostgresURL()
+		if err != nil {
 			return err
 		}
-		if _, err := cursorKeyFromEnv(); err != nil {
+		key, err := cursorKeyFromEnv()
+		if err != nil {
 			return err
 		}
-		return errors.New("PostgreSQL storage is not available in this build")
+		store, err := readmodel.OpenPostgres(ctx, url)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		return run(ctx, c, store, key)
 	}
 	path := c.Database.Path
 	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
@@ -57,13 +64,17 @@ func Run(ctx context.Context, c config.Config) error {
 		return e
 	}
 	defer store.Close()
-	client := upstream.Client()
-	defer client.CloseIdleConnections()
-	syncer := &upstream.Syncer{Store: store, Client: client}
 	key, e := cursorKey(path + ".cursor-key")
 	if e != nil {
 		return e
 	}
+	return run(ctx, c, store, key)
+}
+
+func run(ctx context.Context, c config.Config, store *readmodel.Store, key []byte) error {
+	client := upstream.Client()
+	defer client.CloseIdleConnections()
+	syncer := &upstream.Syncer{Store: store, Client: client}
 	scopes := []wire.Scope{}
 	lookup := func(chain, protocol string) config.Chain {
 		for _, v := range c.Chains {
@@ -74,7 +85,7 @@ func Run(ctx context.Context, c config.Config) error {
 		return config.Chain{}
 	}
 	for _, v := range c.Chains {
-		if e = store.ConfigureRecognition(ctx, upstream.Scope(v), v.ProvenanceURL, v.IssuerID); e != nil {
+		if e := store.ConfigureRecognition(ctx, upstream.Scope(v), v.ProvenanceURL, v.IssuerID); e != nil {
 			return e
 		}
 		scopes = append(scopes, upstream.Scope(v))
@@ -84,7 +95,7 @@ func Run(ctx context.Context, c config.Config) error {
 		return cachedBroadcasters(ctx, store, c.Chains)
 	}, TransactionObservation: func(ctx context.Context, op model.Operation) (*model.TransactionObservation, error) {
 		return syncer.TransactionObservation(ctx, lookup(op.ChainID, op.ProtocolAddress), op)
-	}, Dialect: "sqlite", CursorKey: key, Scopes: scopes, MetadataProvider: func(ctx context.Context) (any, error) { return cachedMetadata(ctx, store, c) }, PublicState: &publicState{syncer: syncer, chains: c.Chains}, Recognition: func(ctx context.Context, op model.Operation) (any, error) {
+	}, Dialect: string(c.Database.Driver), CursorKey: key, Scopes: scopes, MetadataProvider: func(ctx context.Context) (any, error) { return cachedMetadata(ctx, store, c) }, PublicState: &publicState{syncer: syncer, chains: c.Chains}, Recognition: func(ctx context.Context, op model.Operation) (any, error) {
 		return syncer.Recognition(ctx, lookup(op.ChainID, op.ProtocolAddress), op)
 	}, NoteRecognition: func(ctx context.Context, chain, protocol string, commitment wire.Field) (any, error) {
 		return syncer.NoteRecognition(ctx, lookup(chain, protocol), commitment)
@@ -94,7 +105,7 @@ func Run(ctx context.Context, c config.Config) error {
 		for _, chain := range c.Chains {
 			var state string
 			var updated int64
-			_ = store.DB.QueryRowContext(ctx, "SELECT status,updated_at FROM source_status WHERE scope=? AND source='provenance'", upstream.Scope(chain).Key()).Scan(&state, &updated)
+			_ = store.DB.QueryRowContext(ctx, "SELECT status,updated_at FROM source_status WHERE scope=$1 AND source='provenance'", upstream.Scope(chain).Key()).Scan(&state, &updated)
 			if state == "available" && time.Now().Unix()-updated < 60 {
 				available++
 			} else {
@@ -227,18 +238,36 @@ func Run(ctx context.Context, c config.Config) error {
 	server := &http.Server{Addr: c.Listen, Handler: Handler(eview, c.WebDir), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
-	select {
-	case <-ctx.Done():
+	var heartbeat <-chan time.Time
+	if store.Postgres {
+		// Detect a lost writer session even when no chains or clients are active.
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		heartbeat = ticker.C
+	}
+	for {
+		select {
+		case <-ctx.Done():
+		case <-heartbeat:
+			if store.PingPostgres(ctx) == nil {
+				continue
+			}
+		case err := <-done:
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return err
+		}
 		cancel()
 		shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
-		return server.Shutdown(shutdownCtx)
-	case err := <-done:
-		cancel()
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			return err
 		}
-		return err
+		if ctx.Err() == nil {
+			return errors.New("Explorer PostgreSQL session lost")
+		}
+		return nil
 	}
 }
 func cursorKeyFromEnv() ([]byte, error) {

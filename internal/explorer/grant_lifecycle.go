@@ -45,7 +45,7 @@ func (e *Explorer) enrichGrantLifecycle(ctx context.Context, out map[string]any,
 		return publicError("UNAVAILABLE")
 	}
 	out["historyCount"] = count
-	log := "CAST(" + e.extract("o.payload", "logIndex") + " AS BIGINT)"
+	log := e.padSQL(e.extract("o.payload", "logIndex"))
 	order := " ORDER BY o.block_number DESC," + log + " DESC,o.operation_index DESC,o.id DESC LIMIT 1"
 	var latest string
 	if err = e.db.QueryRowContext(ctx, e.sql("SELECT "+e.extract("o.payload", "kind")+from+order), args...).Scan(&latest); err != nil {

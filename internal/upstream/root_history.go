@@ -22,12 +22,12 @@ func (s *Syncer) syncHistoricalRoots(ctx context.Context, c config.Chain, curren
 		return nil
 	}
 	scope := Scope(c)
-	_, e = s.Store.DB.ExecContext(ctx, "INSERT INTO root_backfill VALUES(?,?,?,'0') ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch,next_generation=excluded.next_generation,after_sequence='0' WHERE root_backfill.epoch<>excluded.epoch", scope.Key(), current, strconv.FormatUint(epoch-1, 10))
+	_, e = s.Store.DB.ExecContext(ctx, "INSERT INTO root_backfill VALUES($1,$2,$3,'0') ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch,next_generation=excluded.next_generation,after_sequence='0' WHERE root_backfill.epoch<>excluded.epoch", scope.Key(), current, strconv.FormatUint(epoch-1, 10))
 	if e != nil {
 		return e
 	}
 	var generation, after string
-	if e = s.Store.DB.QueryRowContext(ctx, "SELECT next_generation,after_sequence FROM root_backfill WHERE scope=?", scope.Key()).Scan(&generation, &after); e != nil {
+	if e = s.Store.DB.QueryRowContext(ctx, "SELECT next_generation,after_sequence FROM root_backfill WHERE scope=$1", scope.Key()).Scan(&generation, &after); e != nil {
 		return e
 	}
 	gen, e := wire.Uint64(generation)
@@ -42,7 +42,7 @@ func (s *Syncer) syncHistoricalRoots(ctx context.Context, c config.Chain, curren
 	}
 	if after == "0" {
 		var highest sql.NullString
-		if e = s.Store.DB.QueryRowContext(ctx, "SELECT MAX(sequence) FROM checkpoints WHERE scope=? AND generation=?", scope.Key(), pad(generation)).Scan(&highest); e != nil {
+		if e = s.Store.DB.QueryRowContext(ctx, "SELECT MAX(sequence) FROM checkpoints WHERE scope=$1 AND generation=$2", scope.Key(), pad(generation)).Scan(&highest); e != nil {
 			return e
 		}
 		if highest.Valid {
@@ -93,15 +93,15 @@ func (s *Syncer) syncHistoricalRoots(ctx context.Context, c config.Chain, curren
 		if e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, "INSERT INTO checkpoints VALUES(?,?,?,?,?,1) ON CONFLICT(scope,generation,sequence) DO UPDATE SET payload=excluded.payload,signature=excluded.signature", scope.Key(), pad(generation), pad(cert.RootSequence), string(b), cert.Signature); e != nil {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO checkpoints VALUES($1,$2,$3,$4,$5,1) ON CONFLICT(scope,generation,sequence) DO UPDATE SET payload=excluded.payload,signature=excluded.signature", scope.Key(), pad(generation), pad(cert.RootSequence), string(b), cert.Signature); e != nil {
 			return e
 		}
 	}
-	if _, e = tx.ExecContext(ctx, "UPDATE root_backfill SET next_generation=?,after_sequence=? WHERE scope=? AND epoch=?", nextGeneration, nextAfter, scope.Key(), current); e != nil {
+	if _, e = tx.ExecContext(ctx, "UPDATE root_backfill SET next_generation=$1,after_sequence=$2 WHERE scope=$3 AND epoch=$4", nextGeneration, nextAfter, scope.Key(), current); e != nil {
 		return e
 	}
 	if len(page.Items) > 0 {
-		if _, e = tx.ExecContext(ctx, "INSERT INTO readmodel_versions VALUES(?,1) ON CONFLICT(id) DO UPDATE SET version=version+1", scope.Key()); e != nil {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO readmodel_versions VALUES($1,1) ON CONFLICT(id) DO UPDATE SET version=readmodel_versions.version+1", scope.Key()); e != nil {
 			return e
 		}
 	}

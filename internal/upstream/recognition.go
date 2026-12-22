@@ -73,7 +73,7 @@ func (s *Syncer) Recognition(ctx context.Context, c config.Chain, op model.Opera
 	}
 	var payload, generation string
 	var updated int64
-	err := s.Store.DB.QueryRowContext(ctx, "SELECT payload,updated_at,source_generation FROM current_recognition WHERE operation_id=?", op.ID()).Scan(&payload, &updated, &generation)
+	err := s.Store.DB.QueryRowContext(ctx, "SELECT payload,updated_at,source_generation FROM current_recognition WHERE operation_id=$1", op.ID()).Scan(&payload, &updated, &generation)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -85,17 +85,17 @@ func (s *Syncer) Recognition(ctx context.Context, c config.Chain, op model.Opera
 			return out, nil
 		}
 		if successful {
-			_, err = s.Store.DB.ExecContext(ctx, "INSERT INTO recognition_requests VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET requested_at=excluded.requested_at", op.ID(), time.Now().Unix())
+			_, err = s.Store.DB.ExecContext(ctx, "INSERT INTO recognition_requests VALUES($1,$2) ON CONFLICT(operation_id) DO UPDATE SET requested_at=excluded.requested_at", op.ID(), time.Now().Unix())
 			return out, err
 		}
 	}
-	_, err = s.Store.DB.ExecContext(ctx, "INSERT INTO recognition_requests VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET requested_at=excluded.requested_at", op.ID(), time.Now().Unix())
+	_, err = s.Store.DB.ExecContext(ctx, "INSERT INTO recognition_requests VALUES($1,$2) ON CONFLICT(operation_id) DO UPDATE SET requested_at=excluded.requested_at", op.ID(), time.Now().Unix())
 	return unavailable(), err
 }
 func (s *Syncer) NoteRecognition(ctx context.Context, c config.Chain, commitment wire.Field) (any, error) {
 	scope := Scope(c)
 	var payload string
-	err := s.Store.DB.QueryRowContext(ctx, "SELECT o.payload FROM public_notes n JOIN operations o ON o.id=n.operation_id WHERE n.chain_id=? AND n.protocol_address=? AND n.commitment=? AND o.canonical=1 ORDER BY o.block_number DESC LIMIT 1", scope.ChainID, scope.ProtocolAddress, string(commitment)).Scan(&payload)
+	err := s.Store.DB.QueryRowContext(ctx, "SELECT o.payload FROM public_notes n JOIN operations o ON o.id=n.operation_id WHERE n.chain_id=$1 AND n.protocol_address=$2 AND n.commitment=$3 AND o.canonical=1 ORDER BY o.block_number DESC LIMIT 1", scope.ChainID, scope.ProtocolAddress, string(commitment)).Scan(&payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return unavailable(), nil
 	}
@@ -124,17 +124,21 @@ func (s *Syncer) HydrateRecognition(ctx context.Context, c config.Chain) error {
 	if err != nil {
 		return err
 	}
+	status := "json_extract(r.payload,'$[0].status')"
+	if s.Store.Postgres {
+		status = "(r.payload::jsonb->0->>'status')"
+	}
 	rows, e := s.Store.DB.QueryContext(ctx, `SELECT o.payload FROM operations o
  LEFT JOIN current_recognition r ON r.operation_id=o.id
  LEFT JOIN remote_recognition cached ON cached.operation_id=o.id
  LEFT JOIN recognition_requests q ON q.operation_id=o.id
- LEFT JOIN recognition_attempts a ON a.operation_id=o.id AND a.epoch=? AND a.chain_generation=?
- WHERE o.chain_id=? AND o.protocol_address=? AND o.canonical=1
+ LEFT JOIN recognition_attempts a ON a.operation_id=o.id AND a.epoch=$1 AND a.chain_generation=$2
+ WHERE o.chain_id=$3 AND o.protocol_address=$4 AND o.canonical=1
  AND (q.operation_id IS NOT NULL OR cached.operation_id IS NOT NULL OR o.id IN
- (SELECT id FROM operations WHERE chain_id=? AND protocol_address=? AND canonical=1 ORDER BY block_number DESC LIMIT 200))
- AND (r.operation_id IS NULL OR ((COALESCE(json_extract(r.payload,'$[0].status'),'')<>'recognized' OR r.source_generation='') AND r.updated_at<?))
- AND (a.operation_id IS NULL OR a.attempted_at<?)
- ORDER BY COALESCE(a.attempted_at,0),q.requested_at DESC,COALESCE(r.updated_at,0),o.block_number DESC LIMIT 20`, binding.Epoch, binding.ChainGeneration, scope.ChainID, scope.ProtocolAddress, scope.ChainID, scope.ProtocolAddress, time.Now().Unix()-20, time.Now().Unix()-20)
+ (SELECT id FROM operations WHERE chain_id=$5 AND protocol_address=$6 AND canonical=1 ORDER BY block_number DESC LIMIT 200))
+ AND (r.operation_id IS NULL OR ((COALESCE(`+status+`,'')<>'recognized' OR r.source_generation='') AND r.updated_at<$7))
+ AND (a.operation_id IS NULL OR a.attempted_at<$8)
+ ORDER BY COALESCE(a.attempted_at,0),q.requested_at DESC NULLS LAST,COALESCE(r.updated_at,0),o.block_number DESC LIMIT 20`, binding.Epoch, binding.ChainGeneration, scope.ChainID, scope.ProtocolAddress, scope.ChainID, scope.ProtocolAddress, time.Now().Unix()-20, time.Now().Unix()-20)
 	if e != nil {
 		return e
 	}
@@ -279,7 +283,7 @@ func (s *Syncer) SyncRoots(ctx context.Context, c config.Chain) (returnErr error
 		return e
 	}
 	var after sql.NullString
-	_ = s.Store.DB.QueryRowContext(ctx, "SELECT MAX(sequence) FROM checkpoints WHERE scope=? AND generation=?", scope.Key(), pad(status.Generation)).Scan(&after)
+	_ = s.Store.DB.QueryRowContext(ctx, "SELECT MAX(sequence) FROM checkpoints WHERE scope=$1 AND generation=$2", scope.Key(), pad(status.Generation)).Scan(&after)
 	start := "0"
 	if after.Valid {
 		n, _ := strconv.ParseUint(after.String, 10, 64)
@@ -314,11 +318,11 @@ func (s *Syncer) SyncRoots(ctx context.Context, c config.Chain) (returnErr error
 	defer tx.Rollback()
 	for _, cert := range page.Items {
 		b, _ := json.Marshal(cert)
-		if _, e = tx.ExecContext(ctx, "INSERT INTO checkpoints VALUES(?,?,?,?,?,1) ON CONFLICT(scope,generation,sequence) DO UPDATE SET payload=excluded.payload,signature=excluded.signature", scope.Key(), pad(cert.ChainGeneration), pad(cert.RootSequence), string(b), cert.Signature); e != nil {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO checkpoints VALUES($1,$2,$3,$4,$5,1) ON CONFLICT(scope,generation,sequence) DO UPDATE SET payload=excluded.payload,signature=excluded.signature", scope.Key(), pad(cert.ChainGeneration), pad(cert.RootSequence), string(b), cert.Signature); e != nil {
 			return e
 		}
 	}
-	if _, e = tx.ExecContext(ctx, "INSERT INTO scopes VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,published=excluded.published", scope.Key(), scope.ChainID, strings.ToLower(scope.ProtocolAddress), pad(status.Generation), pad(last)); e != nil {
+	if _, e = tx.ExecContext(ctx, "INSERT INTO scopes VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,published=excluded.published", scope.Key(), scope.ChainID, strings.ToLower(scope.ProtocolAddress), pad(status.Generation), pad(last)); e != nil {
 		return e
 	}
 	if e = tx.Commit(); e != nil {

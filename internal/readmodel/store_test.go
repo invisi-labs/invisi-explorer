@@ -10,39 +10,41 @@ import (
 )
 
 func TestStagePublicationAndRollback(t *testing.T) {
-	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "explorer.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	checkStagePublicationAndRollback(t, s)
+	var n int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name='proof_jobs'").Scan(&n); err != nil || n != 0 {
+		t.Fatal("private service schema", err)
+	}
+}
+
+func checkStagePublicationAndRollback(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
 	scope := wire.Scope{ChainID: "97", ProtocolAddress: "0x0000000000000000000000000000000000000001"}
 	op := model.Operation{ChainID: scope.ChainID, ProtocolAddress: scope.ProtocolAddress, BlockNumber: "1", BlockHash: wire.ZeroHash, TxHash: wire.ZeroHash, OperationIndex: "0", Timestamp: "1", Success: true, NoteOutputs: []model.NoteOutput{{NoteCommitment: wire.UintField(3), TreeID: "1", LeafIndex: "0"}}}
-	if err = s.Stage(ctx, scope, []model.Operation{op}, "next", "1"); err != nil {
+	if err := s.Stage(ctx, scope, []model.Operation{op}, "next", "1"); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	s.DB.QueryRow("SELECT COUNT(*) FROM operations").Scan(&n)
-	if n != 0 {
-		t.Fatal("partial page leaked")
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM operations").Scan(&n); err != nil || n != 0 {
+		t.Fatal("partial page leaked", err)
 	}
-	if err = s.Publish(ctx, scope, model.Anchor{BlockNumber: "1", BlockHash: wire.ZeroHash}); err != nil {
+	if err := s.Publish(ctx, scope, model.Anchor{BlockNumber: "1", BlockHash: wire.ZeroHash}); err != nil {
 		t.Fatal(err)
 	}
-	s.DB.QueryRow("SELECT COUNT(*) FROM public_notes").Scan(&n)
-	if n != 1 {
-		t.Fatal("missing public projection")
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM public_notes").Scan(&n); err != nil || n != 1 {
+		t.Fatal("missing public projection", err)
 	}
-	if err = s.Rollback(ctx, scope, 0); err != nil {
+	if err := s.Rollback(ctx, scope, 0); err != nil {
 		t.Fatal(err)
 	}
-	s.DB.QueryRow("SELECT canonical FROM operations").Scan(&n)
-	if n != 0 {
-		t.Fatal("orphan deleted or canonical")
-	}
-	s.DB.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name='proof_jobs'").Scan(&n)
-	if n != 0 {
-		t.Fatal("private service schema")
+	if err := s.DB.QueryRow("SELECT canonical FROM operations").Scan(&n); err != nil || n != 0 {
+		t.Fatal("orphan deleted or canonical", err)
 	}
 }
 

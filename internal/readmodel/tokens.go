@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/invisi-labs/invisi-explorer/internal/model"
@@ -39,7 +40,7 @@ func discoverTokens(ctx context.Context, tx *sql.Tx, op model.Operation) error {
 			continue
 		}
 		seen[address] = true
-		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO token_metadata(chain_id,address) VALUES(?,?)", op.ChainID, address); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO token_metadata(chain_id,address) VALUES($1,$2) ON CONFLICT(chain_id,address) DO NOTHING", op.ChainID, address); err != nil {
 			return err
 		}
 	}
@@ -63,7 +64,7 @@ func (s *Store) backfillTokenDiscovery(ctx context.Context) error {
 	}
 	after := ""
 	for {
-		rows, err := tx.QueryContext(ctx, "SELECT id,payload FROM operations WHERE canonical=1 AND id>? ORDER BY id LIMIT 256", after)
+		rows, err := tx.QueryContext(ctx, "SELECT id,payload FROM operations WHERE canonical=1 AND id>$1 ORDER BY id LIMIT 256", after)
 		if err != nil {
 			return err
 		}
@@ -102,16 +103,18 @@ func (s *Store) backfillTokenDiscovery(ctx context.Context) error {
 }
 
 func (s *Store) DueTokens(ctx context.Context, chain string, now int64, limit int, excluded ...string) ([]TokenMetadata, error) {
-	query := "SELECT chain_id,address FROM token_metadata WHERE chain_id=? AND retry_at<=?"
+	query := "SELECT chain_id,address FROM token_metadata WHERE chain_id=$1 AND retry_at<=$2"
 	args := []any{chain, now}
 	if len(excluded) > 0 {
-		query += " AND address NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(excluded)), ",") + ")"
-		for _, address := range excluded {
+		params := make([]string, len(excluded))
+		for i, address := range excluded {
 			args = append(args, strings.ToLower(address))
+			params[i] = "$" + strconv.Itoa(len(args))
 		}
+		query += " AND address NOT IN (" + strings.Join(params, ",") + ")"
 	}
-	query += " ORDER BY retry_at,address LIMIT ?"
 	args = append(args, limit)
+	query += " ORDER BY retry_at,address LIMIT $" + strconv.Itoa(len(args))
 	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -128,7 +131,7 @@ func (s *Store) DueTokens(ctx context.Context, chain string, now int64, limit in
 	return result, rows.Err()
 }
 func (s *Store) SaveTokenMetadata(ctx context.Context, t TokenMetadata, retryAt int64) error {
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO token_metadata(chain_id,address,symbol,decimals,retry_at) VALUES(?,?,?,?,?)
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO token_metadata(chain_id,address,symbol,decimals,retry_at) VALUES($1,$2,$3,$4,$5)
  ON CONFLICT(chain_id,address) DO UPDATE SET symbol=CASE WHEN excluded.symbol='' THEN token_metadata.symbol ELSE excluded.symbol END,decimals=COALESCE(excluded.decimals,token_metadata.decimals),retry_at=excluded.retry_at`, t.ChainID, strings.ToLower(t.Address), t.Symbol, t.Decimals, retryAt)
 	return err
 }

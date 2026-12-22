@@ -20,7 +20,7 @@ func (s *Syncer) Diagnostics(ctx context.Context, chains []config.Chain) (any, e
 			state := "not_checked"
 			var payload string
 			var updated int64
-			if s.Store.DB.QueryRowContext(ctx, "SELECT status,updated_at,payload FROM source_status WHERE scope=? AND source=?", k, source).Scan(&state, &updated, &payload) == nil {
+			if s.Store.DB.QueryRowContext(ctx, "SELECT status,updated_at,payload FROM source_status WHERE scope=$1 AND source=$2", k, source).Scan(&state, &updated, &payload) == nil {
 				if time.Now().Unix()-updated > 60 {
 					state = "unavailable"
 				}

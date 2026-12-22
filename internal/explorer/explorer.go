@@ -230,7 +230,7 @@ func (e *Explorer) fingerprint(ctx context.Context) (string, error) {
 			return "", publicError("UNAVAILABLE")
 		}
 		var revision int64
-		_ = e.db.QueryRowContext(ctx, "SELECT version FROM readmodel_versions WHERE id=?", scope.Key()).Scan(&revision)
+		_ = e.db.QueryRowContext(ctx, e.sql("SELECT version FROM readmodel_versions WHERE id=?"), scope.Key()).Scan(&revision)
 		states = append(states, scope.Key()+"/"+generation+"/"+published+"/"+strconv.FormatInt(revision, 10))
 	}
 	b, _ := json.Marshal(states)

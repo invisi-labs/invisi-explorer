@@ -18,7 +18,13 @@ import (
 //go:embed schema.sql
 var schema string
 
-type Store struct{ DB *sql.DB }
+//go:embed schema_sqlite.sql
+var sqliteSchema string
+
+type Store struct {
+	DB       *sql.DB
+	Postgres bool
+}
 
 func Open(path string) (*Store, error) {
 	db, e := sql.Open("sqlite", path)
@@ -41,11 +47,11 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("database is not an Explorer-owned read model; select a dedicated empty path")
 	}
 
-	if _, e = db.Exec("PRAGMA application_id=1230390616; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;" + schema); e != nil {
+	if _, e = db.Exec("PRAGMA application_id=1230390616; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;" + schema + sqliteSchema); e != nil {
 		db.Close()
 		return nil, e
 	}
-	s := &Store{db}
+	s := &Store{DB: db}
 	if e = s.backfillTokenDiscovery(context.Background()); e != nil {
 		db.Close()
 		return nil, e
@@ -68,11 +74,11 @@ func (s *Store) Stage(ctx context.Context, scope wire.Scope, ops []model.Operati
 		if e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, "INSERT INTO staged_operations(scope,id,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", scope.Key(), op.ID(), string(b)); e != nil {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO staged_operations(scope,id,payload) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", scope.Key(), op.ID(), string(b)); e != nil {
 			return e
 		}
 	}
-	if _, e = tx.ExecContext(ctx, "INSERT INTO sync_windows(scope,cursor,target) VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET cursor=excluded.cursor,target=excluded.target", scope.Key(), cursor, target); e != nil {
+	if _, e = tx.ExecContext(ctx, "INSERT INTO sync_windows(scope,cursor,target) VALUES($1,$2,$3) ON CONFLICT(scope) DO UPDATE SET cursor=excluded.cursor,target=excluded.target", scope.Key(), cursor, target); e != nil {
 		return e
 	}
 	return tx.Commit()
@@ -83,10 +89,10 @@ func (s *Store) ResetStage(ctx context.Context, scope wire.Scope) error {
 		return e
 	}
 	defer tx.Rollback()
-	if _, e = tx.ExecContext(ctx, "DELETE FROM staged_operations WHERE scope=?", scope.Key()); e != nil {
+	if _, e = tx.ExecContext(ctx, "DELETE FROM staged_operations WHERE scope=$1", scope.Key()); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "DELETE FROM sync_windows WHERE scope=?", scope.Key()); e != nil {
+	if _, e = tx.ExecContext(ctx, "DELETE FROM sync_windows WHERE scope=$1", scope.Key()); e != nil {
 		return e
 	}
 	return tx.Commit()
@@ -96,7 +102,7 @@ func project(ctx context.Context, tx *sql.Tx, op model.Operation) error {
 	op.Canonical = true
 	b, _ := json.Marshal(op)
 	id := op.ID()
-	_, e := tx.ExecContext(ctx, "INSERT INTO operations(id,chain_id,protocol_address,block_number,block_hash,tx_hash,operation_index,canonical,payload) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET canonical=1,payload=excluded.payload", id, op.ChainID, op.ProtocolAddress, pad(op.BlockNumber), op.BlockHash, op.TxHash, pad(op.OperationIndex), 1, string(b))
+	_, e := tx.ExecContext(ctx, "INSERT INTO operations(id,chain_id,protocol_address,block_number,block_hash,tx_hash,operation_index,canonical,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET canonical=1,payload=excluded.payload", id, op.ChainID, op.ProtocolAddress, pad(op.BlockNumber), op.BlockHash, op.TxHash, pad(op.OperationIndex), 1, string(b))
 	if e != nil {
 		return e
 	}
@@ -104,27 +110,27 @@ func project(ctx context.Context, tx *sql.Tx, op model.Operation) error {
 		return e
 	}
 	for _, table := range []string{"public_notes", "public_credit_states", "public_nullifiers", "public_grant_ids"} {
-		if _, e = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE operation_id=?", id); e != nil {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE operation_id=$1", id); e != nil {
 			return e
 		}
 	}
 	for i, n := range op.NoteOutputs {
 		b, _ := json.Marshal(n)
-		_, e = tx.ExecContext(ctx, "INSERT INTO public_notes VALUES(?,?,?,?,?,?,?,?,?,?,?)", op.ChainID, op.ProtocolAddress, string(n.NoteCommitment), id, n.TreeID, n.LeafIndex, op.TokenAddress, n.Amount, pad(op.BlockNumber), i, string(b))
+		_, e = tx.ExecContext(ctx, "INSERT INTO public_notes VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", op.ChainID, op.ProtocolAddress, string(n.NoteCommitment), id, n.TreeID, n.LeafIndex, op.TokenAddress, n.Amount, pad(op.BlockNumber), i, string(b))
 		if e != nil {
 			return e
 		}
 	}
 	for i, n := range op.CreditOutputs {
 		b, _ := json.Marshal(n)
-		_, e = tx.ExecContext(ctx, "INSERT INTO public_credit_states VALUES(?,?,?,?,?,?,?,?,?,?,?)", op.ChainID, op.ProtocolAddress, string(n.CreditCommitment), id, n.TreeID, n.LeafIndex, op.TokenAddress, "", pad(op.BlockNumber), i, string(b))
+		_, e = tx.ExecContext(ctx, "INSERT INTO public_credit_states VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", op.ChainID, op.ProtocolAddress, string(n.CreditCommitment), id, n.TreeID, n.LeafIndex, op.TokenAddress, "", pad(op.BlockNumber), i, string(b))
 		if e != nil {
 			return e
 		}
 	}
 	for kind, list := range map[string][]wire.Field{"note": op.NoteNullifiers, "credit": op.CreditNullifiers} {
 		for i, n := range list {
-			_, e = tx.ExecContext(ctx, "INSERT INTO public_nullifiers VALUES(?,?,?,?,?,?,?)", op.ChainID, op.ProtocolAddress, string(n), kind, id, pad(op.BlockNumber), i)
+			_, e = tx.ExecContext(ctx, "INSERT INTO public_nullifiers VALUES($1,$2,$3,$4,$5,$6,$7)", op.ChainID, op.ProtocolAddress, string(n), kind, id, pad(op.BlockNumber), i)
 			if e != nil {
 				return e
 			}
@@ -140,7 +146,7 @@ func project(ctx context.Context, tx *sql.Tx, op model.Operation) error {
 		}
 		g.Payer = payer
 		b, _ := json.Marshal(g)
-		_, e = tx.ExecContext(ctx, "INSERT OR REPLACE INTO public_grant_ids VALUES(?,?,?,?,?,?,?,?,?)", op.ChainID, op.ProtocolAddress, op.TokenAddress, strings.ToLower(payer), g.GrantID, id, i, pad(op.BlockNumber), string(b))
+		_, e = tx.ExecContext(ctx, "INSERT INTO public_grant_ids VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(chain_id,protocol_address,token_address,payer,grant_id,operation_id) DO UPDATE SET position=excluded.position,block_number=excluded.block_number,payload=excluded.payload", op.ChainID, op.ProtocolAddress, op.TokenAddress, strings.ToLower(payer), g.GrantID, id, i, pad(op.BlockNumber), string(b))
 		if e != nil {
 			return e
 		}
@@ -153,7 +159,7 @@ func (s *Store) Publish(ctx context.Context, scope wire.Scope, a model.Anchor) e
 		return e
 	}
 	defer tx.Rollback()
-	rows, e := tx.QueryContext(ctx, "SELECT payload FROM staged_operations WHERE scope=? ORDER BY id", scope.Key())
+	rows, e := tx.QueryContext(ctx, "SELECT payload FROM staged_operations WHERE scope=$1 ORDER BY id", scope.Key())
 	if e != nil {
 		return e
 	}
@@ -192,14 +198,14 @@ func (s *Store) PublishWindow(ctx context.Context, scope wire.Scope, expected, a
 	}
 	defer tx.Rollback()
 	var number, hash string
-	if e = tx.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=?", scope.Key()).Scan(&number, &hash); e != nil {
+	if e = tx.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=$1", scope.Key()).Scan(&number, &hash); e != nil {
 		return e
 	}
 	if number != pad(expected.BlockNumber) || !strings.EqualFold(hash, expected.BlockHash) {
 		return fmt.Errorf("checkpoint changed during window publication")
 	}
 	var pending int
-	if e = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sync_windows WHERE scope=?", scope.Key()).Scan(&pending); e != nil {
+	if e = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sync_windows WHERE scope=$1", scope.Key()).Scan(&pending); e != nil {
 		return e
 	}
 	if pending != 0 {
@@ -220,17 +226,17 @@ func publishWindow(ctx context.Context, tx *sql.Tx, scope wire.Scope, a model.An
 		}
 	}
 	for _, id := range []string{scope.Key(), scope.Key() + "/block/" + pad(a.BlockNumber)} {
-		if _, e := tx.ExecContext(ctx, "INSERT INTO chain_checkpoints VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET block_number=excluded.block_number,block_hash=excluded.block_hash", id, pad(a.BlockNumber), strings.ToLower(a.BlockHash)); e != nil {
+		if _, e := tx.ExecContext(ctx, "INSERT INTO chain_checkpoints VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET block_number=excluded.block_number,block_hash=excluded.block_hash", id, pad(a.BlockNumber), strings.ToLower(a.BlockHash)); e != nil {
 			return e
 		}
 	}
-	if _, e := tx.ExecContext(ctx, "INSERT INTO chain_generations VALUES(?,?) ON CONFLICT(id) DO NOTHING", scope.Key(), pad("1")); e != nil {
+	if _, e := tx.ExecContext(ctx, "INSERT INTO chain_generations VALUES($1,$2) ON CONFLICT(id) DO NOTHING", scope.Key(), pad("1")); e != nil {
 		return e
 	}
-	if _, e := tx.ExecContext(ctx, "DELETE FROM staged_operations WHERE scope=?", scope.Key()); e != nil {
+	if _, e := tx.ExecContext(ctx, "DELETE FROM staged_operations WHERE scope=$1", scope.Key()); e != nil {
 		return e
 	}
-	if _, e := tx.ExecContext(ctx, "DELETE FROM sync_windows WHERE scope=?", scope.Key()); e != nil {
+	if _, e := tx.ExecContext(ctx, "DELETE FROM sync_windows WHERE scope=$1", scope.Key()); e != nil {
 		return e
 	}
 	return nil
@@ -242,22 +248,26 @@ func (s *Store) Rollback(ctx context.Context, scope wire.Scope, height uint64) e
 		return e
 	}
 	defer tx.Rollback()
-	if _, e = tx.ExecContext(ctx, "UPDATE operations SET canonical=0 WHERE chain_id=? AND protocol_address=? AND block_number>?", scope.ChainID, strings.ToLower(scope.ProtocolAddress), pad(strconv.FormatUint(height, 10))); e != nil {
+	if _, e = tx.ExecContext(ctx, "UPDATE operations SET canonical=0 WHERE chain_id=$1 AND protocol_address=$2 AND block_number>$3", scope.ChainID, strings.ToLower(scope.ProtocolAddress), pad(strconv.FormatUint(height, 10))); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "DELETE FROM chain_checkpoints WHERE (id=? OR id LIKE ?) AND block_number>?", scope.Key(), scope.Key()+"/block/%", pad(strconv.FormatUint(height, 10))); e != nil {
+	if _, e = tx.ExecContext(ctx, "DELETE FROM chain_checkpoints WHERE (id=$1 OR id LIKE $2) AND block_number>$3", scope.Key(), scope.Key()+"/block/%", pad(strconv.FormatUint(height, 10))); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "INSERT OR REPLACE INTO chain_checkpoints SELECT ?,block_number,block_hash FROM chain_checkpoints WHERE id LIKE ? ORDER BY block_number DESC LIMIT 1", scope.Key(), scope.Key()+"/block/%"); e != nil {
+	if _, e = tx.ExecContext(ctx, "INSERT INTO chain_checkpoints SELECT $1,block_number,block_hash FROM chain_checkpoints WHERE id LIKE $2 ORDER BY block_number DESC LIMIT 1 ON CONFLICT(id) DO UPDATE SET block_number=excluded.block_number,block_hash=excluded.block_hash", scope.Key(), scope.Key()+"/block/%"); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "INSERT INTO chain_generations VALUES(?,?) ON CONFLICT(id) DO UPDATE SET generation=printf('%020d',CAST(generation AS INTEGER)+1)", scope.Key(), pad("2")); e != nil {
+	next := "printf('%020d',CAST(generation AS INTEGER)+1)"
+	if s.Postgres {
+		next = "lpad((chain_generations.generation::numeric+1)::text,20,'0')"
+	}
+	if _, e = tx.ExecContext(ctx, "INSERT INTO chain_generations VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET generation="+next, scope.Key(), pad("2")); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "DELETE FROM staged_operations WHERE scope=?", scope.Key()); e != nil {
+	if _, e = tx.ExecContext(ctx, "DELETE FROM staged_operations WHERE scope=$1", scope.Key()); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "DELETE FROM sync_windows WHERE scope=?", scope.Key()); e != nil {
+	if _, e = tx.ExecContext(ctx, "DELETE FROM sync_windows WHERE scope=$1", scope.Key()); e != nil {
 		return e
 	}
 	return tx.Commit()
@@ -272,7 +282,7 @@ func (s *Store) Enrich(ctx context.Context, op model.Operation) error {
 	defer tx.Rollback()
 	var canonical int
 	var existing string
-	if e = tx.QueryRowContext(ctx, "SELECT canonical,payload FROM operations WHERE id=?", op.ID()).Scan(&canonical, &existing); e != nil {
+	if e = tx.QueryRowContext(ctx, "SELECT canonical,payload FROM operations WHERE id=$1", op.ID()).Scan(&canonical, &existing); e != nil {
 		return e
 	}
 	if canonical != 1 {
@@ -286,7 +296,7 @@ func (s *Store) Enrich(ctx context.Context, op model.Operation) error {
 		return e
 	}
 	scope := wire.Scope{ChainID: op.ChainID, ProtocolAddress: op.ProtocolAddress}
-	if _, e = tx.ExecContext(ctx, "INSERT INTO readmodel_versions VALUES(?,1) ON CONFLICT(id) DO UPDATE SET version=version+1", scope.Key()); e != nil {
+	if _, e = tx.ExecContext(ctx, "INSERT INTO readmodel_versions VALUES($1,1) ON CONFLICT(id) DO UPDATE SET version=readmodel_versions.version+1", scope.Key()); e != nil {
 		return e
 	}
 	return tx.Commit()
@@ -308,11 +318,11 @@ func saveRecognition(ctx context.Context, tx *sql.Tx, op model.Operation, value 
 		return e
 	}
 	var old string
-	_ = tx.QueryRowContext(ctx, "SELECT payload FROM remote_recognition WHERE operation_id=?", op.ID()).Scan(&old)
-	if _, e = tx.ExecContext(ctx, "INSERT INTO remote_recognition VALUES(?,?,?) ON CONFLICT(operation_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at", op.ID(), string(b), now); e != nil {
+	_ = tx.QueryRowContext(ctx, "SELECT payload FROM remote_recognition WHERE operation_id=$1", op.ID()).Scan(&old)
+	if _, e = tx.ExecContext(ctx, "INSERT INTO remote_recognition VALUES($1,$2,$3) ON CONFLICT(operation_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at", op.ID(), string(b), now); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "DELETE FROM recognition_requests WHERE operation_id=?", op.ID()); e != nil {
+	if _, e = tx.ExecContext(ctx, "DELETE FROM recognition_requests WHERE operation_id=$1", op.ID()); e != nil {
 		return e
 	}
 	if old != string(b) {
@@ -322,6 +332,6 @@ func saveRecognition(ctx context.Context, tx *sql.Tx, op model.Operation, value 
 }
 func (s *Store) SourceStatus(ctx context.Context, scope wire.Scope, source, status string, value any) error {
 	b, _ := json.Marshal(value)
-	_, e := s.DB.ExecContext(ctx, "INSERT INTO source_status VALUES(?,?,?,?,?) ON CONFLICT(scope,source) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at,payload=excluded.payload", scope.Key(), source, status, time.Now().Unix(), string(b))
+	_, e := s.DB.ExecContext(ctx, "INSERT INTO source_status VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope,source) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at,payload=excluded.payload", scope.Key(), source, status, time.Now().Unix(), string(b))
 	return e
 }

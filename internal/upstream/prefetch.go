@@ -43,7 +43,7 @@ func (s *Syncer) catchUp(ctx context.Context, c config.Chain, timeout time.Durat
 	scope := Scope(c)
 	observation := map[string]any{}
 	var previous string
-	if s.Store.DB.QueryRowContext(ctx, "SELECT payload FROM source_status WHERE scope=? AND source='protocol'", scope.Key()).Scan(&previous) == nil {
+	if s.Store.DB.QueryRowContext(ctx, "SELECT payload FROM source_status WHERE scope=$1 AND source='protocol'", scope.Key()).Scan(&previous) == nil {
 		_ = json.Unmarshal([]byte(previous), &observation)
 	}
 	record := true
@@ -54,14 +54,14 @@ func (s *Syncer) catchUp(ctx context.Context, c config.Chain, timeout time.Durat
 	}()
 	sequential := func() error { record = false; return s.Tick(ctx, c) }
 	var number, hash string
-	if e := s.Store.DB.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=?", scope.Key()).Scan(&number, &hash); e != nil {
+	if e := s.Store.DB.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=$1", scope.Key()).Scan(&number, &hash); e != nil {
 		if errors.Is(e, sql.ErrNoRows) {
 			return sequential()
 		}
 		return e
 	}
 	var pending int
-	if e := s.Store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM sync_windows WHERE scope=?", scope.Key()).Scan(&pending); e != nil {
+	if e := s.Store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM sync_windows WHERE scope=$1", scope.Key()).Scan(&pending); e != nil {
 		return e
 	}
 	if pending != 0 {
@@ -129,7 +129,7 @@ func (s *Syncer) catchUp(ctx context.Context, c config.Chain, timeout time.Durat
 			return sequential()
 		}
 		var currentNumber, currentHash string
-		if e = s.Store.DB.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=?", scope.Key()).Scan(&currentNumber, &currentHash); e != nil {
+		if e = s.Store.DB.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=$1", scope.Key()).Scan(&currentNumber, &currentHash); e != nil {
 			return e
 		}
 		n, parseErr := strconv.ParseUint(currentNumber, 10, 64)
@@ -238,7 +238,7 @@ func (s *Syncer) recordSyncResult(ctx context.Context, scope wire.Scope, observa
 	}
 	observation["updatedAt"] = now
 	var number, hash string
-	if s.Store.DB.QueryRowContext(context.WithoutCancel(ctx), "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=?", scope.Key()).Scan(&number, &hash) == nil {
+	if s.Store.DB.QueryRowContext(context.WithoutCancel(ctx), "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=$1", scope.Key()).Scan(&number, &hash) == nil {
 		n, _ := strconv.ParseUint(number, 10, 64)
 		observation["indexedHead"] = map[string]any{"blockNumber": strconv.FormatUint(n, 10), "blockHash": hash}
 	}

@@ -25,7 +25,7 @@ func cachedBroadcasters(ctx context.Context, store *readmodel.Store, chains []co
 	for _, chain := range chains {
 		directory := model.BroadcasterDirectory{ChainID: chain.ChainID, ProtocolAddress: strings.ToLower(chain.ProtocolAddress), Status: "not_checked", Items: []model.BroadcasterEntry{}}
 		var body string
-		err := store.DB.QueryRowContext(ctx, "SELECT payload FROM source_status WHERE scope=? AND source=?", upstream.Scope(chain).Key(), broadcasterDirectorySource).Scan(&body)
+		err := store.DB.QueryRowContext(ctx, "SELECT payload FROM source_status WHERE scope=$1 AND source=$2", upstream.Scope(chain).Key(), broadcasterDirectorySource).Scan(&body)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -52,7 +52,7 @@ func refreshBroadcasters(ctx context.Context, store *readmodel.Store, live *publ
 		return err
 	}
 	var number, hash string
-	if err := store.DB.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=?", upstream.Scope(chain).Key()).Scan(&number, &hash); err != nil {
+	if err := store.DB.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=$1", upstream.Scope(chain).Key()).Scan(&number, &hash); err != nil {
 		return err
 	}
 	number = strings.TrimLeft(number, "0")
@@ -179,7 +179,7 @@ func refreshBroadcasters(ctx context.Context, store *readmodel.Store, live *publ
 				continue
 			}
 			discovered[token.TokenAddress] = true
-			_, _ = store.DB.ExecContext(saveCtx, "INSERT OR IGNORE INTO token_metadata(chain_id,address) VALUES(?,?)", chain.ChainID, strings.ToLower(token.TokenAddress))
+			_, _ = store.DB.ExecContext(saveCtx, "INSERT INTO token_metadata(chain_id,address) VALUES($1,$2) ON CONFLICT(chain_id,address) DO NOTHING", chain.ChainID, strings.ToLower(token.TokenAddress))
 		}
 	}
 	return store.SourceStatus(saveCtx, upstream.Scope(chain), broadcasterDirectorySource, directory.Status, directory)

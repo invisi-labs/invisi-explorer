@@ -87,7 +87,7 @@ func (s *Syncer) Tick(ctx context.Context, c config.Chain) (tickErr error) {
 	scope := Scope(c)
 	observation := map[string]any{}
 	var previous string
-	if s.Store.DB.QueryRowContext(ctx, "SELECT payload FROM source_status WHERE scope=? AND source='protocol'", scope.Key()).Scan(&previous) == nil {
+	if s.Store.DB.QueryRowContext(ctx, "SELECT payload FROM source_status WHERE scope=$1 AND source='protocol'", scope.Key()).Scan(&previous) == nil {
 		_ = json.Unmarshal([]byte(previous), &observation)
 	}
 	defer func() { s.recordSyncResult(ctx, scope, observation, tickErr) }()
@@ -97,7 +97,7 @@ func (s *Syncer) Tick(ctx context.Context, c config.Chain) (tickErr error) {
 		return e
 	}
 	var tip, hash string
-	e = s.Store.DB.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=?", scope.Key()).Scan(&tip, &hash)
+	e = s.Store.DB.QueryRowContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id=$1", scope.Key()).Scan(&tip, &hash)
 	start := d.StartBlock
 	if e == nil {
 		height, _ := strconv.ParseUint(tip, 10, 64)
@@ -134,7 +134,7 @@ func (s *Syncer) Tick(ctx context.Context, c config.Chain) (tickErr error) {
 	}
 	end := min(start+127, status.IndexedHead.Number)
 	var cursor, target string
-	e = s.Store.DB.QueryRowContext(ctx, "SELECT cursor,target FROM sync_windows WHERE scope=?", scope.Key()).Scan(&cursor, &target)
+	e = s.Store.DB.QueryRowContext(ctx, "SELECT cursor,target FROM sync_windows WHERE scope=$1", scope.Key()).Scan(&cursor, &target)
 	if e == nil {
 		end, _ = strconv.ParseUint(target, 10, 64)
 		// Empty cursor denotes a completed-but-unpublished stage. After a
@@ -217,7 +217,7 @@ func validateOperation(op model.Operation, scope wire.Scope, start, end uint64) 
 }
 func (s *Syncer) reconcile(ctx context.Context, c config.Chain, tip uint64) error {
 	scope := Scope(c)
-	rows, e := s.Store.DB.QueryContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id LIKE ? AND block_number<? ORDER BY block_number DESC LIMIT 16", scope.Key()+"/block/%", fmt.Sprintf("%020d", tip))
+	rows, e := s.Store.DB.QueryContext(ctx, "SELECT block_number,block_hash FROM chain_checkpoints WHERE id LIKE $1 AND block_number<$2 ORDER BY block_number DESC LIMIT 16", scope.Key()+"/block/%", fmt.Sprintf("%020d", tip))
 	if e != nil {
 		return e
 	}
