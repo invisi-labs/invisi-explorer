@@ -29,6 +29,9 @@ See [cammand.md](cammand.md) for initialization, upstream scope configuration an
 
 ## Verification
 
+Set `TEST_DATABASE_URL` to a disposable PostgreSQL 16 database to run the
+PostgreSQL tests alongside SQLite. Tests create and drop their own schemas.
+
 ```sh
 go vet ./...
 go test -race -timeout 10m ./...

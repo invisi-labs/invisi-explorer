@@ -5,22 +5,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/invisi-labs/invisi-explorer/internal/config"
-	"github.com/invisi-labs/invisi-explorer/internal/readmodel"
+	"github.com/invisi-labs/invisi-explorer/internal/testdb"
 	"github.com/invisi-labs/invisi-explorer/internal/wire"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestRealDeploymentEnvelopePagedSyncAndReorg(t *testing.T) {
+	testdb.Run(t, checkRealDeploymentEnvelopePagedSyncAndReorg)
+}
+
+func checkRealDeploymentEnvelopePagedSyncAndReorg(t *testing.T, db testdb.Database) {
 	ctx := context.Background()
-	store, e := readmodel.Open(filepath.Join(t.TempDir(), "db"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer store.Close()
+	store := db.Open(t)
 	protocol := "0x0000000000000000000000000000000000000001"
 	hash := "0x" + strings.Repeat("1", 64)
 	newHash := "0x" + strings.Repeat("2", 64)
@@ -62,11 +61,13 @@ func TestRealDeploymentEnvelopePagedSyncAndReorg(t *testing.T) {
 	defer server.Close()
 	c := config.Chain{ChainID: "97", ProtocolAddress: protocol, RPCURL: server.URL, CodeHash: wire.ZeroHash, StartBlock: 1}
 	s := &Syncer{Store: store, Client: server.Client()}
-	if e = s.Tick(ctx, c); e != nil {
+	if e := s.Tick(ctx, c); e != nil {
 		t.Fatal(e)
 	}
 	var count, canonical int
-	store.DB.QueryRow("SELECT COUNT(*),canonical FROM operations").Scan(&count, &canonical)
+	if err := store.DB.QueryRow("SELECT COUNT(*),MAX(canonical) FROM operations").Scan(&count, &canonical); err != nil {
+		t.Fatal(err)
+	}
 	if count != 1 || canonical != 1 || page != 2 {
 		t.Fatalf("publication %d/%d pages %d", count, canonical, page)
 	}
@@ -79,15 +80,17 @@ func TestRealDeploymentEnvelopePagedSyncAndReorg(t *testing.T) {
 		t.Fatalf("missing actual observed heads %s", data)
 	}
 	reorg = true
-	if e = s.Tick(ctx, c); e != nil {
+	if e := s.Tick(ctx, c); e != nil {
 		t.Fatal(e)
 	}
-	store.DB.QueryRow("SELECT canonical FROM operations").Scan(&canonical)
+	if err := store.DB.QueryRow("SELECT canonical FROM operations").Scan(&canonical); err != nil {
+		t.Fatal(err)
+	}
 	if canonical != 0 {
 		t.Fatal("reorg retained canonical operation")
 	}
 	c.CodeHash = hash
-	if _, e = s.Deployment(ctx, c); e == nil {
+	if _, e := s.Deployment(ctx, c); e == nil {
 		t.Fatal("accepted changed deployment")
 	}
 }

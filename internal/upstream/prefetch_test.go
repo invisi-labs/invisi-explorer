@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -15,23 +14,24 @@ import (
 
 	"github.com/invisi-labs/invisi-explorer/internal/config"
 	"github.com/invisi-labs/invisi-explorer/internal/model"
-	"github.com/invisi-labs/invisi-explorer/internal/readmodel"
+	"github.com/invisi-labs/invisi-explorer/internal/testdb"
 	"github.com/invisi-labs/invisi-explorer/internal/wire"
 )
 
 func prefetchHash(n uint64) string { return fmt.Sprintf("0x%064x", n+1) }
 func prefetchFixture(t *testing.T, mode string) (*Syncer, config.Chain, *atomic.Int64) {
 	t.Helper()
-	store, e := readmodel.Open(filepath.Join(t.TempDir(), "explorer.sqlite"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { store.Close() })
+	return prefetchFixtureWithDatabase(t, mode, testdb.SQLite(t))
+}
+
+func prefetchFixtureWithDatabase(t *testing.T, mode string, db testdb.Database) (*Syncer, config.Chain, *atomic.Int64) {
+	t.Helper()
+	store := db.Open(t)
 	c := config.Chain{ChainID: "97", ProtocolAddress: "0x" + strings.Repeat("1", 40), CodeHash: wire.ZeroHash, StartBlock: 1}
-	if e = store.Stage(context.Background(), Scope(c), nil, "", "128"); e != nil {
+	if e := store.Stage(context.Background(), Scope(c), nil, "", "128"); e != nil {
 		t.Fatal(e)
 	}
-	if e = store.Publish(context.Background(), Scope(c), model.Anchor{BlockNumber: "128", BlockHash: prefetchHash(128)}); e != nil {
+	if e := store.Publish(context.Background(), Scope(c), model.Anchor{BlockNumber: "128", BlockHash: prefetchHash(128)}); e != nil {
 		t.Fatal(e)
 	}
 	active, maxActive := new(atomic.Int64), new(atomic.Int64)
@@ -124,7 +124,7 @@ func prefetchFixture(t *testing.T, mode string) (*Syncer, config.Chain, *atomic.
 func checkpointNumber(t *testing.T, s *Syncer, c config.Chain) uint64 {
 	t.Helper()
 	var v string
-	if e := s.Store.DB.QueryRow("SELECT block_number FROM chain_checkpoints WHERE id=?", Scope(c).Key()).Scan(&v); e != nil {
+	if e := s.Store.DB.QueryRow("SELECT block_number FROM chain_checkpoints WHERE id=$1", Scope(c).Key()).Scan(&v); e != nil {
 		t.Fatal(e)
 	}
 	n, _ := strconv.ParseUint(v, 10, 64)
@@ -150,7 +150,11 @@ func TestCatchUpPrefetchesButPublishesContiguousWindows(t *testing.T) {
 	}
 }
 func TestCatchUpDoesNotPublishAcrossInvalidWindow(t *testing.T) {
-	s, c, _ := prefetchFixture(t, "bad-second")
+	testdb.Run(t, checkCatchUpDoesNotPublishAcrossInvalidWindow)
+}
+
+func checkCatchUpDoesNotPublishAcrossInvalidWindow(t *testing.T, db testdb.Database) {
+	s, c, _ := prefetchFixtureWithDatabase(t, "bad-second", db)
 	if e := s.CatchUp(context.Background(), c); e == nil {
 		t.Fatal("stale snapshot accepted")
 	}
@@ -173,15 +177,21 @@ func TestCatchUpRechecksSavedBoundaryBeforePublication(t *testing.T) {
 	}
 }
 func TestCatchUpRetainsDenseCursorAndSequentialResume(t *testing.T) {
-	s, c, _ := prefetchFixture(t, "dense")
+	testdb.Run(t, checkCatchUpRetainsDenseCursorAndSequentialResume)
+}
+
+func checkCatchUpRetainsDenseCursorAndSequentialResume(t *testing.T, db testdb.Database) {
+	s, c, _ := prefetchFixtureWithDatabase(t, "dense", db)
 	if e := s.CatchUp(context.Background(), c); e != nil {
 		t.Fatal(e)
 	}
 	if n := checkpointNumber(t, s, c); n != 128 {
 		t.Fatalf("incomplete dense range published: %d", n)
 	}
+	s.Store.Close()
+	s.Store = db.Open(t)
 	var cursor string
-	if e := s.Store.DB.QueryRow("SELECT cursor FROM sync_windows WHERE scope=?", Scope(c).Key()).Scan(&cursor); e != nil || cursor != "8" {
+	if e := s.Store.DB.QueryRow("SELECT cursor FROM sync_windows WHERE scope=$1", Scope(c).Key()).Scan(&cursor); e != nil || cursor != "8" {
 		t.Fatalf("cursor lost: %q %v", cursor, e)
 	}
 	if e := s.CatchUp(context.Background(), c); e != nil {

@@ -1,20 +1,17 @@
-package readmodel
+package readmodel_test
 
 import (
-	"context"
 	"database/sql"
 	"github.com/invisi-labs/invisi-explorer/internal/model"
+	"github.com/invisi-labs/invisi-explorer/internal/readmodel"
+	"github.com/invisi-labs/invisi-explorer/internal/testdb"
 	"github.com/invisi-labs/invisi-explorer/internal/wire"
 	"path/filepath"
 	"testing"
 )
 
 func TestStagePublicationAndRollback(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "explorer.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := testdb.SQLite(t).Open(t)
 	checkStagePublicationAndRollback(t, s)
 	var n int
 	if err := s.DB.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name='proof_jobs'").Scan(&n); err != nil || n != 0 {
@@ -22,7 +19,7 @@ func TestStagePublicationAndRollback(t *testing.T) {
 	}
 }
 
-func checkStagePublicationAndRollback(t *testing.T, s *Store) {
+func checkStagePublicationAndRollback(t *testing.T, s *readmodel.Store) {
 	t.Helper()
 	ctx := t.Context()
 	scope := wire.Scope{ChainID: "97", ProtocolAddress: "0x0000000000000000000000000000000000000001"}
@@ -58,17 +55,17 @@ func TestRefusesForeignDatabaseAndKeepsOwnershipOnReopen(t *testing.T) {
 		t.Fatal(e)
 	}
 	db.Close()
-	if s, e := Open(path); e == nil {
+	if s, e := readmodel.Open(path); e == nil {
 		s.Close()
 		t.Fatal("accepted another service database")
 	}
 	path = filepath.Join(t.TempDir(), "own.db")
-	s, e := Open(path)
+	s, e := readmodel.Open(path)
 	if e != nil {
 		t.Fatal(e)
 	}
 	s.Close()
-	s, e = Open(path)
+	s, e = readmodel.Open(path)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -76,32 +73,30 @@ func TestRefusesForeignDatabaseAndKeepsOwnershipOnReopen(t *testing.T) {
 }
 
 func TestCompleteWindowRejectsForeignScopeAtomically(t *testing.T) {
-	ctx := context.Background()
-	s, e := Open(filepath.Join(t.TempDir(), "window.sqlite"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer s.Close()
+	testdb.Run(t, checkCompleteWindowRejectsForeignScopeAtomically)
+}
+
+func checkCompleteWindowRejectsForeignScopeAtomically(t *testing.T, db testdb.Database) {
+	ctx := t.Context()
+	s := db.Open(t)
 	scope := wire.Scope{ChainID: "97", ProtocolAddress: "0x0000000000000000000000000000000000000001"}
 	before := model.Anchor{BlockNumber: "1", BlockHash: wire.ZeroHash}
-	if e = s.Stage(ctx, scope, nil, "", "1"); e != nil {
+	if e := s.Stage(ctx, scope, nil, "", "1"); e != nil {
 		t.Fatal(e)
 	}
-	if e = s.Publish(ctx, scope, before); e != nil {
+	if e := s.Publish(ctx, scope, before); e != nil {
 		t.Fatal(e)
 	}
 	op := model.Operation{ChainID: "1", ProtocolAddress: scope.ProtocolAddress, BlockNumber: "2", BlockHash: wire.ZeroHash, TxHash: wire.ZeroHash, OperationIndex: "0"}
-	if e = s.PublishWindow(ctx, scope, before, model.Anchor{BlockNumber: "2", BlockHash: wire.ZeroHash}, []model.Operation{op}); e == nil {
+	if e := s.PublishWindow(ctx, scope, before, model.Anchor{BlockNumber: "2", BlockHash: wire.ZeroHash}, []model.Operation{op}); e == nil {
 		t.Fatal("foreign scope was published")
 	}
 	var count int
-	s.DB.QueryRow("SELECT COUNT(*) FROM operations").Scan(&count)
-	if count != 0 {
-		t.Fatal("partial projection survived rejection")
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM operations").Scan(&count); err != nil || count != 0 {
+		t.Fatal("partial projection survived rejection", err)
 	}
 	var height string
-	s.DB.QueryRow("SELECT block_number FROM chain_checkpoints WHERE id=?", scope.Key()).Scan(&height)
-	if height != pad("1") {
-		t.Fatal("rejected window advanced checkpoint")
+	if err := s.DB.QueryRow("SELECT block_number FROM chain_checkpoints WHERE id=$1", scope.Key()).Scan(&height); err != nil || height != "00000000000000000001" {
+		t.Fatal("rejected window advanced checkpoint", err)
 	}
 }

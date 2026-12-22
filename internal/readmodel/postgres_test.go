@@ -1,46 +1,20 @@
-package readmodel
+package readmodel_test
 
 import (
 	"context"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/invisi-labs/invisi-explorer/internal/readmodel"
+	"github.com/invisi-labs/invisi-explorer/internal/testdb"
 )
 
 func TestPostgresWriterSession(t *testing.T) {
-	raw := os.Getenv("TEST_DATABASE_URL")
-	if raw == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatal("invalid TEST_DATABASE_URL")
-	}
-	// Keep all test tables and views local to the writer session.
-	q := u.Query()
-	q.Set("search_path", "pg_temp")
-	u.RawQuery = q.Encode()
+	db := testdb.Postgres(t)
 	ctx := t.Context()
-	// PostgreSQL can still be dropping temporary objects after the client closes.
-	openWriter := func() *Store {
-		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
-		for {
-			s, err := OpenPostgres(ctx, u.String())
-			if err == nil {
-				return s
-			}
-			if !strings.Contains(err.Error(), "already in use") || time.Now().After(deadline) {
-				t.Fatal(err)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	s := openWriter()
-	defer s.Close()
-	if other, err := OpenPostgres(ctx, u.String()); err == nil {
+	s := db.Open(t)
+	if other, err := readmodel.OpenPostgres(ctx, db.URL); err == nil {
 		other.Close()
 		t.Fatal("accepted a second writer")
 	} else if !strings.Contains(err.Error(), "already in use") {
@@ -68,5 +42,9 @@ func TestPostgresWriterSession(t *testing.T) {
 	if err := s.DB.PingContext(ctx); err == nil {
 		t.Fatal("reconnected without the writer lock")
 	}
-	openWriter().Close()
+	reopened := db.Open(t)
+	var canonical int
+	if err := reopened.DB.QueryRowContext(ctx, "SELECT canonical FROM operations").Scan(&canonical); err != nil || canonical != 0 {
+		t.Fatalf("lost rollback on restart: canonical=%d err=%v", canonical, err)
+	}
 }

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,12 +16,13 @@ import (
 	"github.com/invisi-labs/invisi-explorer/internal/explorer"
 	"github.com/invisi-labs/invisi-explorer/internal/model"
 	"github.com/invisi-labs/invisi-explorer/internal/readmodel"
+	"github.com/invisi-labs/invisi-explorer/internal/testdb"
 	"github.com/invisi-labs/invisi-explorer/internal/wire"
 )
 
 type recognitionFixture struct {
 	t              *testing.T
-	path           string
+	db             testdb.Database
 	store          *readmodel.Store
 	syncer         *Syncer
 	chain          config.Chain
@@ -41,19 +41,20 @@ type recognitionFixture struct {
 
 func newRecognitionFixture(t *testing.T, state string) *recognitionFixture {
 	t.Helper()
-	f := &recognitionFixture{t: t, path: filepath.Join(t.TempDir(), "explorer.sqlite"), scope: wire.Scope{ChainID: "97", ProtocolAddress: "0x0000000000000000000000000000000000000001"}}
+	return newRecognitionFixtureWithDatabase(t, state, testdb.SQLite(t))
+}
+
+func newRecognitionFixtureWithDatabase(t *testing.T, state string, db testdb.Database) *recognitionFixture {
+	t.Helper()
+	f := &recognitionFixture{t: t, db: db, scope: wire.Scope{ChainID: "97", ProtocolAddress: "0x0000000000000000000000000000000000000001"}}
 	f.generation.Store(1)
 	f.state.Store(state)
-	var err error
-	f.store, err = readmodel.Open(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.store = f.db.Open(t)
 	f.op = model.Operation{ChainID: f.scope.ChainID, ProtocolAddress: f.scope.ProtocolAddress, BlockNumber: "100", BlockHash: wire.ZeroHash, TxHash: wire.ZeroHash, OperationIndex: "0", Timestamp: "1", Kind: "shield", Success: true, NoteOutputs: []model.NoteOutput{{NoteCommitment: wire.UintField(1), TreeID: "1", LeafIndex: "0"}}}
-	if err = f.store.Stage(context.Background(), f.scope, []model.Operation{f.op}, "", "100"); err != nil {
+	if err := f.store.Stage(context.Background(), f.scope, []model.Operation{f.op}, "", "100"); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.store.Publish(context.Background(), f.scope, model.Anchor{BlockNumber: "100", BlockHash: wire.ZeroHash}); err != nil {
+	if err := f.store.Publish(context.Background(), f.scope, model.Anchor{BlockNumber: "100", BlockHash: wire.ZeroHash}); err != nil {
 		t.Fatal(err)
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +98,7 @@ func newRecognitionFixture(t *testing.T, state string) *recognitionFixture {
 	f.syncer = &Syncer{Store: f.store, Client: f.server.Client()}
 	f.pollTime = time.Now()
 	f.syncer.provenanceReads.now = func() time.Time { return f.pollTime }
-	t.Cleanup(func() { f.server.Close(); f.store.Close() })
+	t.Cleanup(f.server.Close)
 	f.refresh()
 	return f
 }
@@ -114,10 +115,10 @@ func (f *recognitionFixture) refresh() {
 func (f *recognitionFixture) age() {
 	f.pollTime = f.pollTime.Add(time.Hour)
 	f.t.Helper()
-	if _, err := f.store.DB.Exec("UPDATE remote_recognition SET updated_at=?", time.Now().Unix()-3600); err != nil {
+	if _, err := f.store.DB.Exec("UPDATE remote_recognition SET updated_at=$1", time.Now().Unix()-3600); err != nil {
 		f.t.Fatal(err)
 	}
-	if _, err := f.store.DB.Exec("UPDATE recognition_attempts SET attempted_at=?", time.Now().Unix()-3600); err != nil {
+	if _, err := f.store.DB.Exec("UPDATE recognition_attempts SET attempted_at=$1", time.Now().Unix()-3600); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -133,14 +134,14 @@ func (f *recognitionFixture) assertState(want string) {
 }
 
 func TestRecognizedCacheSurvivesExpiryAndRestart(t *testing.T) {
-	f := newRecognitionFixture(t, "recognized")
+	testdb.Run(t, checkRecognizedCacheSurvivesExpiryAndRestart)
+}
+
+func checkRecognizedCacheSurvivesExpiryAndRestart(t *testing.T, db testdb.Database) {
+	f := newRecognitionFixtureWithDatabase(t, "recognized", db)
 	f.age()
 	f.store.Close()
-	var err error
-	f.store, err = readmodel.Open(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.store = f.db.Open(t)
 	f.syncer.Store = f.store
 	f.fail.Store(true)
 	f.syncer.Client = &http.Client{Transport: failTransport{t}}
@@ -236,9 +237,13 @@ func TestRecognitionSourceChangeDoesNotReuseCachedIssuer(t *testing.T) {
 	}
 }
 func TestOverviewCountsDurableRecognition(t *testing.T) {
-	f := newRecognitionFixture(t, "recognized")
+	testdb.Run(t, checkOverviewCountsDurableRecognition)
+}
+
+func checkOverviewCountsDurableRecognition(t *testing.T, db testdb.Database) {
+	f := newRecognitionFixtureWithDatabase(t, "recognized", db)
 	f.age()
-	e := explorer.New(f.store.DB, explorer.Options{Dialect: "sqlite", Scopes: []wire.Scope{f.scope}, CursorKey: []byte(strings.Repeat("k", 32))})
+	e := explorer.New(f.store.DB, explorer.Options{Dialect: db.Dialect, Scopes: []wire.Scope{f.scope}, CursorKey: []byte(strings.Repeat("k", 32))})
 	v, err := e.Public(context.Background(), "/overview", url.Values{}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -358,11 +363,7 @@ func TestLegacyRecognitionRowsAreRevalidated(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.store.Close()
-	var err error
-	f.store, err = readmodel.Open(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.store = f.db.Open(t)
 	f.syncer.Store = f.store
 	f.assertState("provider_unavailable")
 	f.refresh()
