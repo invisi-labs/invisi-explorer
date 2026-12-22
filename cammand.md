@@ -4,8 +4,9 @@ Build the command with `make build`, then run `bin/invisi-explorer --help`.
 The Go module targets Go 1.26.1 and uses urfave/cli/v3.
 
 All commands accept the global `--dir PATH` option (default `./invisi-explorer`,
-or `INVISI_EXPLORER_DATA_DIR`). This directory contains `config.json` and the
-default `explorer.sqlite` database. Place global options before the command.
+or `INVISI_EXPLORER_DATA_DIR`). This directory contains `config.json`. See
+[Database configuration](#database-configuration) for storage options.
+Place global options before the command.
 
 ```sh
 bin/invisi-explorer --dir ./data init
@@ -23,21 +24,20 @@ bin/invisi-explorer --dir ./data settings show
 bin/invisi-explorer --dir ./data run
 ```
 
-`init` creates configuration with listen address `127.0.0.1:18670`, database
-`explorer.sqlite`, poll interval `5s`, frontend directory `web/dist`, and empty
-chain/token lists. `init --listen HOST:PORT` sets the initial listener. Existing
+`init` creates configuration with listen address `127.0.0.1:18670`, poll
+interval `5s`, frontend directory `web/dist`, and empty chain/token lists.
+`init --listen HOST:PORT` sets the initial listener. Existing
 configuration is never overwritten. Configuration writes use owner-only mode
 0600; subsequent updates replace the file atomically.
 
 `run --listen HOST:PORT` overrides the saved listener for that invocation.
-SIGINT and SIGTERM cancel the service context for graceful shutdown. Relative
-database paths resolve against `--dir`. Relative frontend paths resolve against
-the process working directory, so the default serves a project build at
-`web/dist`. Use an absolute `--web-dir` when starting elsewhere.
+SIGINT and SIGTERM cancel the service context for graceful shutdown.
+Relative frontend paths resolve against the process working directory.
+Use an absolute `--web-dir` when starting outside the project directory.
 
 | Command | Flags and behavior |
 | --- | --- |
-| `settings show` | Print the complete public configuration as JSON. |
+| `settings show` | Print the configuration as JSON with `database.url` omitted. |
 | `settings set` | Set one or more of `--listen`, `--database`, `--poll-interval`, `--web-dir`. |
 | `chain list` | Print explicit chain/protocol scopes as JSON. |
 | `chain show` | Select one scope using `--chain-id` and `--protocol-address`. |
@@ -54,12 +54,28 @@ RPC, provenance, broadcaster, and explorer endpoints must be explicit HTTP/S
 URLs without embedded credentials. Duplicate chain/protocol scopes and duplicate
 chain/token addresses are rejected. Multiple protocols on a chain can be configured.
 
-The explorer stores only public scope and display configuration. It does not
-create or accept private keys, discover endpoints, or import sibling services'
-internal packages. Add provenance and broadcaster URLs only when those public
+Explorer does not create or accept signing keys, discover endpoints, or import
+sibling services' internal packages. Add provenance and broadcaster URLs only when those public
 services should be queried. An optional issuer ID is operator-provided metadata.
 
 All configuration updates apply after restarting the process. Scope identities and deployment/issuer pins are not changed by `chain set`; changing deployments requires an explicitly configured scope and a suitable independent query index.
+
+## Database configuration
+
+Set the `database` field in `config.json` for Explorer's own query index.
+
+| Backend | Value of `database` |
+| --- | --- |
+| SQLite (default from `init`) | `{"driver":"sqlite","path":"explorer.sqlite"}` |
+| PostgreSQL (configuration only) | `{"driver":"postgres"}` |
+
+Use `settings set --database PATH` to change the SQLite path. Relative paths
+resolve against `--dir`.
+
+For PostgreSQL, set `DATABASE_URL` to a dedicated database URL such as
+`postgres://user@localhost:5432/explorer`. An explicit `database.url` takes
+precedence and is stored in the file. Set `INVISI_EXPLORER_CURSOR_KEY` to
+32 random bytes encoded as 64 hex characters and reuse it across restarts.
 
 ## Historical catch-up
 

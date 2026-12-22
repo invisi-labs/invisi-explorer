@@ -46,8 +46,8 @@ func TestHTTPBoundaryAndStaticFonts(t *testing.T) {
 
 func TestRunEnforcesSingleDatabaseOwner(t *testing.T) {
 	cfg := config.Default()
-	cfg.Database = filepath.Join(t.TempDir(), "own.db")
-	lock := flock.New(cfg.Database + ".lock")
+	cfg.Database.Path = filepath.Join(t.TempDir(), "own.db")
+	lock := flock.New(cfg.Database.Path + ".lock")
 	ok, e := lock.TryLock()
 	if e != nil || !ok {
 		t.Fatal(e)
@@ -57,6 +57,40 @@ func TestRunEnforcesSingleDatabaseOwner(t *testing.T) {
 	cancel()
 	if e = Run(ctx, cfg); e == nil || !strings.Contains(e.Error(), "already in use") {
 		t.Fatalf("missing ownership guard: %v", e)
+	}
+}
+
+func TestRunValidatesPostgresCredentialsBeforeOpeningStorage(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cfg := config.Default()
+	cfg.Database = config.DatabaseConfig{Driver: config.DriverPostgres}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	const raw = "postgres://user:secret@localhost/db"
+	for _, tc := range []struct{ url, key, want string }{
+		{"", "", "DATABASE_URL"},
+		{"postgres://user:secret%xx@localhost/db", "", "invalid PostgreSQL"},
+		{raw, "", "INVISI_EXPLORER_CURSOR_KEY"},
+		{raw, "abcd", "INVISI_EXPLORER_CURSOR_KEY"},
+		{raw, strings.Repeat("0", 58) + "secret", "INVISI_EXPLORER_CURSOR_KEY"},
+	} {
+		t.Setenv("DATABASE_URL", tc.url)
+		t.Setenv("INVISI_EXPLORER_CURSOR_KEY", tc.key)
+		err := Run(ctx, cfg)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("expected a safe %s error, got %v", tc.want, err)
+		}
+	}
+	if files, err := os.ReadDir("."); err != nil || len(files) != 0 {
+		t.Fatalf("unexpected local storage: %v %v", files, err)
+	}
+}
+
+func TestCursorKeyFromEnv(t *testing.T) {
+	t.Setenv("INVISI_EXPLORER_CURSOR_KEY", strings.Repeat("6b", 32))
+	key, err := cursorKeyFromEnv()
+	if err != nil || string(key) != strings.Repeat("k", 32) {
+		t.Fatalf("incorrect cursor key decoding: %v", err)
 	}
 }
 

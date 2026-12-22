@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -17,6 +18,9 @@ func TestInitPersistsPrivateConfigWithoutOverwriting(t *testing.T) {
 	cfg, err := Load(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Database != (DatabaseConfig{Driver: DriverSQLite, Path: "explorer.sqlite"}) {
+		t.Fatalf("unexpected initial database: %+v", cfg.Database)
 	}
 	cfg.Listen = "127.0.0.1:19000"
 	if err = Save(dir, cfg); err != nil {
@@ -107,5 +111,38 @@ func TestLoadRejectsOversizedConfigurationEvenWhenPrefixIsValid(t *testing.T) {
 	}
 	if _, err := Load(dir); err == nil {
 		t.Fatal("accepted oversized configuration after valid JSON prefix")
+	}
+}
+
+func TestLoadRejectsInvalidDatabase(t *testing.T) {
+	dir := t.TempDir()
+	for _, database := range []string{
+		`null`, `""`, `{}`, `{"path":"db"}`, `{"driver":"unknown"}`,
+		`{"driver":"sqlite"}`, `{"driver":"sqlite","path":"db","url":"secret"}`,
+		`"postgres://user:secret@localhost/db"`,
+		`{"driver":"sqlite","path":"postgresql://user:secret@localhost/db"}`,
+		`{"driver":"postgres","path":"db"}`, `{"driver":"postgres","dsn":"secret"}`,
+		`{"driver":"postgres","url":"https://user:secret@localhost/db"}`,
+		`{"driver":"postgres","url":"postgres://user:secret%xx@localhost/db"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, Filename), []byte(`{"database":`+database+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(dir); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("expected a safe error for %s, got %v", database, err)
+		}
+	}
+}
+
+func TestPostgresURLPrecedence(t *testing.T) {
+	const fallback = "postgres://localhost/fallback"
+	t.Setenv("DATABASE_URL", fallback)
+	d := DatabaseConfig{Driver: DriverPostgres}
+	if got, err := d.PostgresURL(); err != nil || got != fallback || d.URL != "" {
+		t.Fatalf("unexpected environment fallback: %q %v", got, err)
+	}
+	d.URL = "postgresql://localhost/explicit"
+	if got, err := d.PostgresURL(); err != nil || got != d.URL {
+		t.Fatalf("unexpected configured URL: %q %v", got, err)
 	}
 }

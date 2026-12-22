@@ -1,4 +1,4 @@
-// Package config manages explicit public explorer configuration. It stores no signing material.
+// Package config manages the Explorer configuration. It stores no signing material.
 package config
 
 import (
@@ -21,6 +21,89 @@ import (
 const DefaultListen = "127.0.0.1:18670"
 const Filename = "config.json"
 
+type DatabaseDriver string
+
+const (
+	DriverSQLite   DatabaseDriver = "sqlite"
+	DriverPostgres DatabaseDriver = "postgres"
+)
+
+type DatabaseConfig struct {
+	Driver DatabaseDriver `json:"driver"`
+	Path   string         `json:"path,omitempty"`
+	URL    string         `json:"url,omitempty"`
+	legacy bool
+}
+
+func (d *DatabaseConfig) UnmarshalJSON(data []byte) error {
+	// Deprecated: Use the structured database configuration instead of a SQLite path string.
+	if len(data) > 0 && data[0] == '"' {
+		var path string
+		if err := json.Unmarshal(data, &path); err != nil {
+			return err
+		}
+		*d = DatabaseConfig{Driver: DriverSQLite, Path: path, legacy: true}
+		return nil
+	}
+
+	// Decode from zero so an explicit object cannot inherit the default SQLite path.
+	type fields DatabaseConfig
+	var v fields
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		return errors.New("invalid database configuration")
+	}
+	*d = DatabaseConfig(v)
+	return nil
+}
+
+func (d DatabaseConfig) MarshalJSON() ([]byte, error) {
+	// Keep existing files readable by older binaries after unrelated settings changes.
+	if d.legacy && d.Driver == DriverSQLite {
+		return json.Marshal(d.Path)
+	}
+	type fields DatabaseConfig
+	return json.Marshal(fields(d))
+}
+
+func (d DatabaseConfig) validate() error {
+	switch d.Driver {
+	case DriverSQLite:
+		path := strings.ToLower(strings.TrimSpace(d.Path))
+		if path == "" || strings.HasPrefix(path, "postgres://") || strings.HasPrefix(path, "postgresql://") || d.URL != "" {
+			return errors.New("sqlite requires a file path and no database URL")
+		}
+	case DriverPostgres:
+		if d.Path != "" {
+			return errors.New("postgres does not accept a database path")
+		}
+		if d.URL != "" {
+			_, err := d.PostgresURL()
+			return err
+		}
+	default:
+		return errors.New("database driver must be sqlite or postgres")
+	}
+	return nil
+}
+
+// PostgresURL resolves runtime credentials without copying them into the saved configuration.
+func (d DatabaseConfig) PostgresURL() (string, error) {
+	raw := d.URL
+	if raw == "" {
+		raw = os.Getenv("DATABASE_URL")
+	}
+	if raw == "" {
+		return "", errors.New("postgres requires database.url or DATABASE_URL")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Hostname() == "" || u.Fragment != "" {
+		return "", errors.New("invalid PostgreSQL database URL")
+	}
+	return raw, nil
+}
+
 type Chain struct {
 	Name            string `json:"name,omitempty"`
 	Environment     string `json:"environment,omitempty"`
@@ -42,16 +125,16 @@ type Token struct {
 	Decimals uint8  `json:"decimals"`
 }
 type Config struct {
-	Listen       string  `json:"listen"`
-	Database     string  `json:"database"`
-	PollInterval string  `json:"pollInterval"`
-	WebDir       string  `json:"webDir"`
-	Chains       []Chain `json:"chains"`
-	Tokens       []Token `json:"tokens"`
+	Listen       string         `json:"listen"`
+	Database     DatabaseConfig `json:"database"`
+	PollInterval string         `json:"pollInterval"`
+	WebDir       string         `json:"webDir"`
+	Chains       []Chain        `json:"chains"`
+	Tokens       []Token        `json:"tokens"`
 }
 
 func Default() Config {
-	return Config{Listen: DefaultListen, Database: "explorer.sqlite", PollInterval: "5s", WebDir: "web/dist", Chains: []Chain{}, Tokens: []Token{}}
+	return Config{Listen: DefaultListen, Database: DatabaseConfig{Driver: DriverSQLite, Path: "explorer.sqlite"}, PollInterval: "5s", WebDir: "web/dist", Chains: []Chain{}, Tokens: []Token{}}
 }
 func (c Config) PollDuration() time.Duration { d, _ := time.ParseDuration(c.PollInterval); return d }
 func ValidateListen(s string) error {
@@ -94,8 +177,8 @@ func (c Config) Validate() error {
 	if err := ValidateListen(c.Listen); err != nil {
 		return err
 	}
-	if strings.TrimSpace(c.Database) == "" {
-		return errors.New("database must not be empty")
+	if err := c.Database.validate(); err != nil {
+		return err
 	}
 	d, err := time.ParseDuration(c.PollInterval)
 	if err != nil || d <= 0 {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,6 +61,51 @@ func TestCLIRejectsUnknownCommandsAndInvalidMutation(t *testing.T) {
 	for _, args := range [][]string{{"chain", "discover"}, {"settings", "set", "--poll-interval", "-1s"}, {"chain", "add", "--chain-id", "1", "--protocol-address", "0x1111111111111111111111111111111111111111", "--rpc-url", "file:///tmp/socket"}, {"token", "add", "--chain-id", "1", "--address", "0x2222222222222222222222222222222222222222", "--symbol", "T", "--decimals", "256"}, {"run", "extra"}} {
 		if _, err := invoke(t, dir, args...); err == nil {
 			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
+func TestSettingsPreserveLegacySQLitePath(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, config.Filename)
+	if err := os.WriteFile(file, []byte(`{"database":"old.db"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invoke(t, dir, "settings", "set", "--database", "new.db"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invoke(t, dir, "settings", "set", "--database", "postgres://user:secret@localhost/db"); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("expected a safe path error, got %v", err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || !bytes.Contains(data, []byte(`"database": "new.db"`)) {
+		t.Fatalf("legacy path not preserved: %s %v", data, err)
+	}
+}
+
+func TestSettingsKeepPostgresCredentialsPrivate(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://env:secret@localhost/from-env")
+	t.Setenv("INVISI_EXPLORER_CURSOR_KEY", "")
+	for _, raw := range []string{"", "postgres://config:secret@localhost/from-file"} {
+		dir := t.TempDir()
+		cfg := config.Default()
+		cfg.Database = config.DatabaseConfig{Driver: config.DriverPostgres, URL: raw}
+		if err := config.Save(dir, cfg); err != nil {
+			t.Fatal(err)
+		}
+		out, err := invoke(t, dir, "settings", "show")
+		if err != nil || strings.Contains(out, "secret") || strings.Contains(out, `"url"`) || !strings.Contains(out, `"postgres"`) {
+			t.Fatalf("unexpected settings output: %s %v", out, err)
+		}
+		if _, err = invoke(t, dir, "settings", "set", "--database", "other.db"); err == nil {
+			t.Fatal("accepted a SQLite path for PostgreSQL")
+		}
+		if _, err = invoke(t, dir, "settings", "set", "--poll-interval", "8s"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := config.Load(dir)
+		if err != nil || got.Database != cfg.Database {
+			t.Fatalf("database settings changed: %v", err)
 		}
 	}
 }

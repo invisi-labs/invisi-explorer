@@ -4,6 +4,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/gofrs/flock"
@@ -29,10 +30,20 @@ func Run(ctx context.Context, c config.Config) error {
 	if e := c.Validate(); e != nil {
 		return e
 	}
-	if e := os.MkdirAll(filepath.Dir(c.Database), 0700); e != nil {
+	if c.Database.Driver == config.DriverPostgres {
+		if _, err := c.Database.PostgresURL(); err != nil {
+			return err
+		}
+		if _, err := cursorKeyFromEnv(); err != nil {
+			return err
+		}
+		return errors.New("PostgreSQL storage is not available in this build")
+	}
+	path := c.Database.Path
+	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return e
 	}
-	lock := flock.New(c.Database + ".lock")
+	lock := flock.New(path + ".lock")
 	locked, lockErr := lock.TryLock()
 	if lockErr != nil {
 		return lockErr
@@ -41,7 +52,7 @@ func Run(ctx context.Context, c config.Config) error {
 		return errors.New("explorer database is already in use")
 	}
 	defer lock.Unlock()
-	store, e := readmodel.Open(c.Database)
+	store, e := readmodel.Open(path)
 	if e != nil {
 		return e
 	}
@@ -49,7 +60,7 @@ func Run(ctx context.Context, c config.Config) error {
 	client := upstream.Client()
 	defer client.CloseIdleConnections()
 	syncer := &upstream.Syncer{Store: store, Client: client}
-	key, e := cursorKey(c.Database + ".cursor-key")
+	key, e := cursorKey(path + ".cursor-key")
 	if e != nil {
 		return e
 	}
@@ -230,6 +241,18 @@ func Run(ctx context.Context, c config.Config) error {
 		return err
 	}
 }
+func cursorKeyFromEnv() ([]byte, error) {
+	value := os.Getenv("INVISI_EXPLORER_CURSOR_KEY")
+	if value == "" {
+		return nil, errors.New("INVISI_EXPLORER_CURSOR_KEY is required for postgres")
+	}
+	key, err := hex.DecodeString(value)
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("INVISI_EXPLORER_CURSOR_KEY must contain 64 hexadecimal characters")
+	}
+	return key, nil
+}
+
 func cursorKey(path string) ([]byte, error) {
 	b, e := os.ReadFile(path)
 	if e == nil {

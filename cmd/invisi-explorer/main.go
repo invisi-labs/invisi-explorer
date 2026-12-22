@@ -81,8 +81,8 @@ func newCommand(out, errOut io.Writer) *cli.Command {
 				if err = cfg.Validate(); err != nil {
 					return err
 				}
-				if !filepath.IsAbs(cfg.Database) {
-					cfg.Database = filepath.Join(dataDir(cmd), cfg.Database)
+				if cfg.Database.Driver == config.DriverSQLite && !filepath.IsAbs(cfg.Database.Path) {
+					cfg.Database.Path = filepath.Join(dataDir(cmd), cfg.Database.Path)
 				}
 				return service.Run(ctx, cfg)
 			}},
@@ -99,15 +99,19 @@ func settingsCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
+			cfg.Database.URL = ""
 			return printJSON(cmd, cfg)
 		}},
 		{Name: "set", Usage: "Persist selected settings", Flags: []cli.Flag{&cli.StringFlag{Name: "listen"}, &cli.StringFlag{Name: "database"}, &cli.StringFlag{Name: "poll-interval"}, &cli.StringFlag{Name: "web-dir"}}, Action: func(_ context.Context, cmd *cli.Command) error {
 			return mutate(cmd, func(cfg *config.Config) error {
+				if cmd.IsSet("database") && cfg.Database.Driver != config.DriverSQLite {
+					return errors.New("--database only sets a SQLite file path")
+				}
 				changed := false
 				for _, field := range []struct {
 					name   string
 					target *string
-				}{{"listen", &cfg.Listen}, {"database", &cfg.Database}, {"poll-interval", &cfg.PollInterval}, {"web-dir", &cfg.WebDir}} {
+				}{{"listen", &cfg.Listen}, {"database", &cfg.Database.Path}, {"poll-interval", &cfg.PollInterval}, {"web-dir", &cfg.WebDir}} {
 					if cmd.IsSet(field.name) {
 						*field.target = cmd.String(field.name)
 						changed = true
